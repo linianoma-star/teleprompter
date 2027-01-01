@@ -6,15 +6,20 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.DisplayMetrics;
 import android.view.Choreographer;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.OrientationEventListener;
+import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -33,6 +38,11 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
     private float position;
     private long lastFrame;
     private int speed;
+    private RotateLayout frame;
+    private TextView text;
+    private OrientationEventListener sensor;
+    private int deviceDegrees; // arah HP menurut sensor: 0, 90, 180, 270
+    private int angle;         // putaran panel terhadap layar
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -65,9 +75,6 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
     private void showPanel() {
         SharedPreferences prefs = getSharedPreferences("tp", MODE_PRIVATE);
         speed = 10 + prefs.getInt("speed", 30);
-        DisplayMetrics screen = getResources().getDisplayMetrics();
-        int height = (int) (screen.heightPixels * 0.35f);
-
         panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(Color.argb(170, 0, 0, 0));
@@ -78,17 +85,30 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
         handle.setGravity(Gravity.CENTER);
         handle.setPadding(0, 16, 0, 16);
         handle.setOnTouchListener(new View.OnTouchListener() {
+            private float startX;
             private float startY;
-            private int startTop;
+            private int startOffset;
 
             @Override
             public boolean onTouch(View view, MotionEvent event) {
+                boolean sideways = angle % 180 != 0;
                 if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    startX = event.getRawX();
                     startY = event.getRawY();
-                    startTop = params.y;
+                    startOffset = sideways ? params.x : params.y;
                 } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
-                    params.y = Math.max(0, startTop + (int) (event.getRawY() - startY));
-                    windows.updateViewLayout(panel, params);
+                    // Jarak dihitung dari tepi layar tempat panel menempel
+                    float moved = sideways ? event.getRawX() - startX : event.getRawY() - startY;
+                    if (angle == 90 || angle == 180) {
+                        moved = -moved;
+                    }
+                    int offset = Math.max(0, startOffset + (int) moved);
+                    if (sideways) {
+                        params.x = offset;
+                    } else {
+                        params.y = offset;
+                    }
+                    windows.updateViewLayout(frame, params);
                 }
                 return true;
             }
@@ -96,13 +116,11 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
         panel.addView(handle);
 
         scroll = new ScrollView(this);
-        TextView text = new TextView(this);
+        text = new TextView(this);
         text.setText(prefs.getString("text", ""));
         text.setTextColor(Color.WHITE);
         text.setTextSize(20 + prefs.getInt("size", 10));
         text.setGravity(Gravity.CENTER_HORIZONTAL);
-        // Ruang kosong di bawah supaya baris terakhir bisa naik ke atas
-        text.setPadding(24, 24, 24, height);
         scroll.addView(text);
         if (prefs.getBoolean("mirror", false)) {
             scroll.setScaleX(-1);
@@ -122,14 +140,78 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
 
         params = new WindowManager.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                height,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                 PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.TOP;
         windows = getSystemService(WindowManager.class);
-        windows.addView(panel, params);
+        frame = new RotateLayout(this);
+        frame.addView(panel);
+        applyRotation();
+        windows.addView(frame, params);
+
+        sensor = new OrientationEventListener(this) {
+            @Override
+            public void onOrientationChanged(int degrees) {
+                if (degrees == ORIENTATION_UNKNOWN) {
+                    return; // HP mendatar: pertahankan arah terakhir
+                }
+                int nearest = ((degrees + 45) / 90 * 90) % 360;
+                int distance = Math.abs(degrees - nearest);
+                distance = Math.min(distance, 360 - distance);
+                // Abaikan posisi serong supaya panel tidak bolak-balik
+                if (distance <= 30 && nearest != deviceDegrees) {
+                    deviceDegrees = nearest;
+                    update();
+                }
+            }
+        };
+        sensor.enable();
+    }
+
+    /** Mengatur ukuran, posisi, dan putaran panel sesuai arah HP dan layar. */
+    private void applyRotation() {
+        Display display = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        DisplayMetrics screen = new DisplayMetrics();
+        display.getRealMetrics(screen);
+        int rotation = display.getRotation();
+        int shown = rotation == Surface.ROTATION_90 ? 90
+                : rotation == Surface.ROTATION_180 ? 180
+                : rotation == Surface.ROTATION_270 ? 270 : 0;
+        int next = (720 - deviceDegrees - shown) % 360;
+        if (next != angle) {
+            angle = next;
+            params.x = 0;
+            params.y = 0;
+        }
+
+        boolean sideways = angle % 180 != 0;
+        float share = screen.heightPixels > screen.widthPixels ? 0.35f : 0.55f;
+        int thickness = sideways
+                ? (int) (screen.widthPixels * 0.5f)
+                : (int) (screen.heightPixels * share);
+        params.width = sideways ? thickness : ViewGroup.LayoutParams.MATCH_PARENT;
+        params.height = sideways ? ViewGroup.LayoutParams.MATCH_PARENT : thickness;
+        params.gravity = angle == 0 ? Gravity.TOP
+                : angle == 180 ? Gravity.BOTTOM
+                : angle == 270 ? Gravity.LEFT : Gravity.RIGHT;
+        // Ruang kosong di bawah supaya baris terakhir bisa naik ke atas
+        text.setPadding(24, 24, 24, thickness);
+        frame.setAngle(angle);
+    }
+
+    private void update() {
+        if (frame != null) {
+            applyRotation();
+            windows.updateViewLayout(frame, params);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        update();
     }
 
     private Button button(LinearLayout bar, String label, View.OnClickListener action) {
@@ -177,9 +259,13 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
     private void removePanel() {
         running = false;
         Choreographer.getInstance().removeFrameCallback(this);
-        if (panel != null) {
-            windows.removeView(panel);
-            panel = null;
+        if (sensor != null) {
+            sensor.disable();
+            sensor = null;
+        }
+        if (frame != null) {
+            windows.removeView(frame);
+            frame = null;
         }
     }
 
