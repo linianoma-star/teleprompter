@@ -23,7 +23,6 @@ import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -33,7 +32,9 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
     private WindowManager.LayoutParams params;
     private LinearLayout panel;
     private ScrollView scroll;
-    private Button play;
+    private TextView play;
+    private LinearLayout bar;
+    private int sizeLevel;     // 0 = tipis, 1 = sedang, 2 = lebar
     private boolean running;
     private float position;
     private long lastFrame;
@@ -75,15 +76,16 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
     private void showPanel() {
         SharedPreferences prefs = getSharedPreferences("tp", MODE_PRIVATE);
         speed = 10 + prefs.getInt("speed", 30);
+        sizeLevel = prefs.getInt("panel", 0);
         panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(Color.argb(170, 0, 0, 0));
+        panel.setBackgroundColor(Color.argb(100, 0, 0, 0));
 
         TextView handle = new TextView(this);
-        handle.setText("≡  Geser di sini");
+        handle.setText("≡ Geser");
         handle.setTextColor(Color.LTGRAY);
         handle.setGravity(Gravity.CENTER);
-        handle.setPadding(0, 16, 0, 16);
+        handle.setPadding(0, dp(6), 0, dp(6));
         handle.setOnTouchListener(new View.OnTouchListener() {
             private float startX;
             private float startY;
@@ -113,12 +115,13 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
                 return true;
             }
         });
-        panel.addView(handle);
-
         scroll = new ScrollView(this);
         text = new TextView(this);
         text.setText(prefs.getString("text", ""));
         text.setTextColor(Color.WHITE);
+        text.setShadowLayer(6, 0, 0, Color.BLACK);
+        text.setLineSpacing(0, 0.95f);
+        text.setOnClickListener(v -> setRunning(!running));
         text.setTextSize(20 + prefs.getInt("size", 10));
         text.setGravity(Gravity.CENTER_HORIZONTAL);
         scroll.addView(text);
@@ -127,13 +130,20 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
         }
         panel.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
-        LinearLayout bar = new LinearLayout(this);
+        bar = new LinearLayout(this);
+        bar.setBackgroundColor(Color.argb(150, 0, 0, 0));
+        bar.addView(handle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2));
         play = button(bar, "▶", v -> setRunning(!running));
         button(bar, "−", v -> speed = Math.max(10, speed - 5));
         button(bar, "+", v -> speed = Math.min(200, speed + 5));
-        button(bar, "Ulang", v -> {
+        button(bar, "↺", v -> {
             setRunning(false);
             scroll.scrollTo(0, 0);
+        });
+        button(bar, "⤢", v -> {
+            sizeLevel = (sizeLevel + 1) % 3;
+            prefs.edit().putInt("panel", sizeLevel).apply();
+            update();
         });
         button(bar, "✕", v -> stopSelf());
         panel.addView(bar);
@@ -187,17 +197,19 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
         }
 
         boolean sideways = angle % 180 != 0;
-        float share = screen.heightPixels > screen.widthPixels ? 0.35f : 0.55f;
+        // Bagian layar yang dipakai panel untuk ukuran tipis, sedang, lebar
+        float[] sideShares = {0.26f, 0.34f, 0.44f};
+        float[] flatShares = {0.18f, 0.25f, 0.35f};
         int thickness = sideways
-                ? (int) (screen.widthPixels * 0.5f)
-                : (int) (screen.heightPixels * share);
+                ? (int) (screen.widthPixels * sideShares[sizeLevel])
+                : (int) (screen.heightPixels * flatShares[sizeLevel]);
         params.width = sideways ? thickness : ViewGroup.LayoutParams.MATCH_PARENT;
-        params.height = sideways ? ViewGroup.LayoutParams.MATCH_PARENT : thickness;
+        params.height = sideways ? (int) (screen.heightPixels * 0.75f) : thickness;
         params.gravity = angle == 0 ? Gravity.TOP
                 : angle == 180 ? Gravity.BOTTOM
                 : angle == 270 ? Gravity.LEFT : Gravity.RIGHT;
         // Ruang kosong di bawah supaya baris terakhir bisa naik ke atas
-        text.setPadding(24, 24, 24, thickness);
+        text.setPadding(dp(8), dp(4), dp(8), thickness);
         frame.setAngle(angle);
     }
 
@@ -214,17 +226,27 @@ public class OverlayService extends Service implements Choreographer.FrameCallba
         update();
     }
 
-    private Button button(LinearLayout bar, String label, View.OnClickListener action) {
-        Button button = new Button(this);
+    private TextView button(LinearLayout bar, String label, View.OnClickListener action) {
+        TextView button = new TextView(this);
         button.setText(label);
+        button.setTextColor(Color.WHITE);
+        button.setTextSize(18);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(0, dp(4), 0, dp(4));
         button.setOnClickListener(action);
-        bar.addView(button, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        bar.addView(button, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         return button;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density);
     }
 
     private void setRunning(boolean on) {
         running = on;
         play.setText(on ? "❚❚" : "▶");
+        // Selama teks berjalan tombol disembunyikan; ketuk teks untuk jeda
+        bar.setVisibility(on ? View.GONE : View.VISIBLE);
         Choreographer.getInstance().removeFrameCallback(this);
         if (on) {
             position = scroll.getScrollY();
